@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import runpy
@@ -43,6 +44,16 @@ def test_la_demo_sin_clave_ensena_la_pausa_el_informe_y_la_conversacion(demo, op
     assert "[ai] ver_evaluacion({'nombre': 'Methodology'})\n" in conversacion
     assert '[tool] {"seccion":"Methodology"' in conversacion
     assert "[ai] Methodology tiene 'Must be improved' en clarity: es demasiado corta." in conversacion
+
+
+def test_un_caracter_que_la_salida_no_admite_no_rompe_la_demo(demo, monkeypatch):
+    # La salida redirigida en un Windows europeo: cp1252, donde no existe «≥»
+    salida = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr("sys.stdout", salida)
+    monkeypatch.setattr("agente_revision.resumidores.ResumidorSimple.resumir", lambda *a: "Precisión ≥ 0,9")
+    demo()
+    salida.flush()
+    assert "> Precisión \\u2265 0,9".encode("cp1252") in salida.buffer.getvalue()
 
 
 def test_el_gpt_handler_se_importa_sin_ayuda_del_path_de_pytest():
@@ -120,7 +131,7 @@ def test_llm_usa_el_modelo_real_para_evaluar_resumir_y_preguntar(demo, monkeypat
     evaluador = [p for p in chat if "response_format" in p]
     assert [(p["response_format"]["json_schema"]["name"], [m["role"] for m in p["messages"]])
             for p in evaluador] == [("EvaluacionSeccion", ["system", "user"])] * 3
-    # Todas llevan texto del manuscrito: 3 evaluaciones, 3 resúmenes y 2 del asistente, ninguna se guarda
+    # Todas llevan texto del manuscrito: 3 evaluaciones, 3 resúmenes y 2 del asistente, todas con store=False
     assert [p.get("store") for _, p in peticiones] == [False] * 8
 
     # Con herramientas, LangChain manda GPT-6 a la Responses API: el razonamiento va en otra clave
@@ -129,7 +140,7 @@ def test_llm_usa_el_modelo_real_para_evaluar_resumir_y_preguntar(demo, monkeypat
         assert (p["model"], p["reasoning"], p["temperature"]) == ("gpt-6-luna", {"effort": "none"}, 0)
         assert "previous_response_id" not in p
     assert [h["name"] for h in primera["tools"]] == ["listar_secciones", "leer_seccion", "ver_evaluacion"]
-    # OpenAI no guarda nada: la conversación tiene que ir entera, sin referencias a lo anterior
+    # Sin guardar la respuesta no se puede continuar la anterior: la conversación va entera
     sistema, pregunta, llamada, resultado = segunda["input"]
     assert (sistema["role"], pregunta["role"]) == ("system", "user")
     assert pregunta["content"] == "¿Qué habría que mejorar en Methodology?"

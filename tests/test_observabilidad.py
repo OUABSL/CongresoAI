@@ -1,5 +1,4 @@
 """La telemetría, con exportadores en memoria, un receptor OTLP local y la demo en otro proceso."""
-import json
 import os
 import socket
 import subprocess
@@ -250,6 +249,15 @@ print(grafo.invoke(Command(resume={"aprobado": False}), config)["informe"])
 print(type(trace.get_tracer_provider()).__name__, type(metrics.get_meter_provider()).__name__)
 """
 
+# Cuenta desde que la demo está cargada: lo que tarda en cargarse depende del disco, no del cierre
+DEMO_CRONOMETRADA = """
+import sys, time, demo
+sys.argv = ["demo.py", "--otel"]
+inicio = time.monotonic()
+demo.main()
+print(time.monotonic() - inicio)
+"""
+
 # En los dos siguientes, os._exit se salta los atexit de OpenTelemetry: solo llega lo que envíe cerrar()
 DEMO_SIN_ATEXIT = """
 import os, runpy, sys
@@ -314,7 +322,7 @@ def procesos():
         escucha = f"http://localhost:{servidor.server_port}"
         ordenes = {
             "sin_configurar": (["-c", SIN_CONFIGURAR], {}),
-            "sin_receptor": (["demo.py", "--otel"],
+            "sin_receptor": (["-c", DEMO_CRONOMETRADA],
                              {"OTEL_EXPORTER_OTLP_ENDPOINT": f"http://localhost:{cerrado}"}),
             "consola": (["demo.py", "--otel", "consola"], {}),
             "demo": (["-c", DEMO_SIN_ATEXIT], {"OTEL_EXPORTER_OTLP_ENDPOINT": f"{escucha}/demo"}),
@@ -332,13 +340,13 @@ def procesos():
             # El entorno se copia aquí: otros tests lo cambian mientras los procesos corren
             yield {nombre: hilos.submit(subprocess.run, [sys.executable, *argumentos], cwd=RAIZ,
                                         env=entorno_limpio(**variables), capture_output=True, text=True,
-                                        encoding="utf-8", timeout=15)
+                                        encoding="utf-8", timeout=60)
                    for nombre, (argumentos, variables) in ordenes.items()}, recibido
         servidor.shutdown()
 
 
 def terminado(procesos, nombre):
-    proceso = procesos[0][nombre].result()  # si ha pasado de los 15 s, lanza aquí
+    proceso = procesos[0][nombre].result()  # si se ha colgado, lanza aquí
     assert proceso.returncode == 0, proceso.stderr
     return proceso
 
@@ -365,6 +373,7 @@ def test_sin_configurar_nada_el_grafo_funciona_igual(procesos):
 def test_sin_receptor_la_demo_termina_bien_y_pronto(procesos):
     proceso = terminado(procesos, "sin_receptor")
     assert "Revisión humana: aprobado" in proceso.stdout and "[tool]" in proceso.stdout
+    assert float(proceso.stdout.splitlines()[-1]) < 15  # segundos, con la ejecución y el cierre
     for senal in ("spans", "metrics", "logs"):  # que no ha llegado se ve por pantalla
         assert f"Failed to export {senal} batch" in proceso.stderr
 

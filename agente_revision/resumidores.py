@@ -56,8 +56,8 @@ class ResumidorTFG:
     def con_openai(cls, api_key: str, modelo: str, temperatura: float = 0.2) -> ResumidorTFG:
         gpt = importar_gpt_handler().GptHandler(
             openai_api_key=api_key, system_prompt_base=PROMPT_RESUMEN, temperature=temperatura, model=modelo)
-        # Que OpenAI no guarde las peticiones: llevan el texto del manuscrito. Se añade aquí para no
-        # tocar el GptHandler.
+        # Las peticiones llevan el texto del manuscrito: store=False pide que no se guarde la respuesta,
+        # pero no quita los registros de abuso. Se añade aquí para no tocar el GptHandler.
         gpt.llm = gpt.llm.bind(store=False)
         return cls(gpt)
 

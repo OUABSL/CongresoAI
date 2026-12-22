@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from itertools import cycle
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -71,6 +72,8 @@ def main() -> None:
     parser.add_argument("--otel", nargs="?", const="otlp", choices=["otlp", "consola"],
                         help="telemetría por OTLP o por pantalla")
     args = parser.parse_args()
+    # Redirigida en Windows, la salida puede ser cp1252: un «≥» del modelo no puede tirar el informe
+    sys.stdout.reconfigure(errors="backslashreplace")
 
     if args.llm:
         if not (clave := os.getenv("OPENAI_API_KEY")):
