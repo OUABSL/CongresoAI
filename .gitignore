@@ -17,3 +17,4 @@ server/test_results/
 __pycache__/
 .ipynb_checkpoints/
 server/src/data/tmp*/
+.venv-agente/
