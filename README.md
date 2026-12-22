@@ -73,6 +73,7 @@ Each submission is processed in a background thread so the author gets an immedi
 ## Project structure
 
 ```
+agente_revision/     LangGraph pre-review agent (experiment, not wired into the app)
 client/              React app — author, reviewer and admin portals
 server/src/
   app.py             Flask app factory, blueprints, Mongo connection
@@ -112,6 +113,10 @@ utils/               Database and analysis diagrams (PlantUML, draw.io)
 ## API
 
 The REST API is versioned under `/api/v1`. See the full reference in **[docs/API.md](docs/API.md)**.
+
+## LangGraph pre-review agent
+
+An extension written to practise LangGraph: parallel evaluation of each section, a pause for human approval and OpenTelemetry tracing. It is not part of the thesis as submitted and the app does not use it. How it works and how to run it: **[agente_revision/README.md](agente_revision/README.md)**.
 
 ## Roadmap
 
