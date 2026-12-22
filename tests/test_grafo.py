@@ -97,7 +97,9 @@ def test_una_respuesta_vacia_deja_el_grafo_en_pausa(grafo):
 def test_cada_seccion_del_informe_lleva_sus_criterios_con_nivel_y_justificacion(grafo):
     grafo.invoke(MANUSCRITO_CON_PROBLEMAS, hilo("m"))
     informe = grafo.invoke(Command(resume={"aprobado": False}), hilo("m"))["informe"]
-    lineas = informe.split("## Methodology\n")[1].split("\n\n")[0].splitlines()
+    resumen, criterios = informe.split("## Methodology\n")[1].split("\n\n")[:2]
+    assert resumen == "Resumen:\n> We train a model and evaluate it."
+    lineas = criterios.splitlines()
     assert len(lineas) == 5 and "- **clarity**: Must be improved. 7 palabras" in lineas
 
 
@@ -188,5 +190,5 @@ def test_el_checkpointer_por_defecto_solo_reconstruye_las_clases_declaradas(graf
 
 def test_el_grafo_tiene_nombre_y_acepta_otro_checkpointer():
     propio = InMemorySaver()
-    grafo = construir_grafo(EvaluadorReglas(), propio)
+    grafo = construir_grafo(EvaluadorReglas(), checkpointer=propio)
     assert grafo.name == "pre_revision" and grafo.checkpointer is propio

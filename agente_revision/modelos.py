@@ -50,6 +50,7 @@ class EstadoRevision(TypedDict, total=False):
     secciones: dict[str, str]  # nombre de la sección -> texto
     # Con reducer, las ramas paralelas añaden su evaluación en vez de pisarse.
     evaluaciones: Annotated[list[EvaluacionSeccion], operator.add]
+    resumenes: Annotated[dict[str, str], operator.or_]  # cada rama aporta {sección: resumen}
     secciones_a_revisar: list[str]
     decision_humana: DecisionHumana | None
     informe: str

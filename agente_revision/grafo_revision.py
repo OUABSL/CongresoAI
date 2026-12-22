@@ -10,6 +10,9 @@ from langgraph.types import Overwrite, Send, interrupt
 
 from .evaluadores import Evaluador
 from .modelos import Criterio, DecisionHumana, EstadoRevision, EvaluacionSeccion, TareaSeccion
+from .resumidores import ErrorResumen, Resumidor, ResumidorSimple
+
+SIN_RESUMEN = "(resumen no disponible)"
 
 
 def _checkpointer_en_memoria() -> InMemorySaver:
@@ -19,21 +22,36 @@ def _checkpointer_en_memoria() -> InMemorySaver:
     return InMemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=propias))
 
 
-def construir_grafo(evaluador: Evaluador, checkpointer=None):
+def _en_una_linea(texto: str) -> str:
+    """Para el informe: con saltos de línea, un texto ajeno podría imitar un título o la decisión humana."""
+    return " ".join(texto.split())
+
+
+def construir_grafo(evaluador: Evaluador, resumidor: Resumidor | None = None, checkpointer=None):
+    resumidor = resumidor or ResumidorSimple()
+
     def preparar(estado: EstadoRevision) -> dict:
         if not estado.get("secciones"):
             raise ValueError("El manuscrito no tiene secciones")
-        # Un hilo puede recibir otra versión del manuscrito: se limpian las evaluaciones, la decisión
-        # y el informe (Overwrite se salta el reducer, que solo añade). La entrada tiene que venir
-        # completa, con titulo y secciones: una clave ausente conserva el valor anterior.
-        return {"evaluaciones": Overwrite([]), "decision_humana": None, "informe": ""}
+        # Un hilo puede recibir otra versión del manuscrito: se limpian las evaluaciones, los resúmenes,
+        # la decisión y el informe (Overwrite se salta el reducer, que solo añade). La entrada tiene que
+        # venir completa, con titulo y secciones: una clave ausente conserva el valor anterior.
+        return {"evaluaciones": Overwrite([]), "resumenes": Overwrite({}), "decision_humana": None, "informe": ""}
 
     def repartir(estado: EstadoRevision) -> list[Send]:
-        return [Send("evaluar_seccion", {"titulo": estado["titulo"], "seccion": nombre, "texto": texto})
-                for nombre, texto in estado["secciones"].items()]
+        return [Send(nodo, {"titulo": estado["titulo"], "seccion": nombre, "texto": texto})
+                for nombre, texto in estado["secciones"].items()
+                for nodo in ("evaluar_seccion", "resumir_seccion")]
 
     def evaluar_seccion(tarea: TareaSeccion) -> dict:
         return {"evaluaciones": [evaluador.evaluar(tarea["titulo"], tarea["seccion"], tarea["texto"])]}
+
+    def resumir_seccion(tarea: TareaSeccion) -> dict:
+        try:
+            resumen = resumidor.resumir(tarea["titulo"], tarea["seccion"], tarea["texto"])
+        except ErrorResumen:
+            resumen = SIN_RESUMEN  # el informe sale igual
+        return {"resumenes": {tarea["seccion"]: resumen}}
 
     def consolidar(estado: EstadoRevision) -> dict:
         por_nombre = {e.seccion: e for e in estado["evaluaciones"]}
@@ -55,10 +73,14 @@ def construir_grafo(evaluador: Evaluador, checkpointer=None):
 
     def informe(estado: EstadoRevision) -> dict:
         por_nombre = {e.seccion: e for e in estado["evaluaciones"]}
-        lineas = [f"# Pre-revisión: {estado['titulo']}", ""]
+        lineas = [f"# Pre-revisión: {_en_una_linea(estado['titulo'])}", ""]
         for nombre in estado["secciones"]:  # el orden del manuscrito
-            lineas.append(f"## {nombre}")
-            lineas += [f"- **{c}**: {v.nivel}. {v.justificacion}" for c, v in por_nombre[nombre].criterios().items()]
+            # El resumen suele venir en Markdown: citado, sus encabezados no se confunden con los del informe.
+            lineas += [f"## {_en_una_linea(nombre)}", "Resumen:"]
+            lineas += [f"> {linea}" for linea in estado["resumenes"][nombre].splitlines()]
+            lineas.append("")
+            lineas += [f"- **{c}**: {v.nivel}. {_en_una_linea(v.justificacion)}"
+                       for c, v in por_nombre[nombre].criterios().items()]
             lineas.append("")
         if decision := estado["decision_humana"]:
             resultado = "aprobado" if decision.aprobado else "retenido"
@@ -66,11 +88,11 @@ def construir_grafo(evaluador: Evaluador, checkpointer=None):
         return {"informe": "\n".join(lineas)}
 
     g = StateGraph(EstadoRevision)
-    for nodo in (preparar, evaluar_seccion, consolidar, revision_humana, informe):
+    for nodo in (preparar, evaluar_seccion, resumir_seccion, consolidar, revision_humana, informe):
         g.add_node(nodo.__name__, nodo)
     g.add_edge(START, "preparar")
-    g.add_conditional_edges("preparar", repartir, ["evaluar_seccion"])
-    g.add_edge("evaluar_seccion", "consolidar")
+    g.add_conditional_edges("preparar", repartir, ["evaluar_seccion", "resumir_seccion"])
+    g.add_edge(["evaluar_seccion", "resumir_seccion"], "consolidar")  # espera a todas las ramas
     g.add_conditional_edges("consolidar", ruta)
     g.add_edge("revision_humana", "informe")
     g.add_edge("informe", END)

@@ -40,3 +40,13 @@ class Tokenizador:
         if disallowed_special == "all" and any(especial in texto for especial in self.ESPECIALES):
             raise ValueError("el texto contiene un token especial")
         return list(texto)
+
+
+class GptFalso:
+    """Imita al GptHandler: cuando algo va mal no lanza una excepción, devuelve un texto."""
+
+    def __init__(self, respuesta):
+        self.respuesta = respuesta
+
+    def gpt_request(self, system_prompt, user_prompt):
+        return self.respuesta
