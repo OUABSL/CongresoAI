@@ -2,6 +2,7 @@ import json
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 
@@ -56,6 +57,22 @@ def test_una_seccion_inexistente_se_dice_y_no_rompe(herramienta):
     mensajes = preguntar(asistente_con(llm))
     assert "No existe" in mensajes[2].content and "'Nope'" in mensajes[2].content
     assert mensajes[-1].text == "No existe."
+
+
+def test_el_modelo_ve_las_tres_herramientas_con_sus_parametros():
+    class Espia:
+        def bind_tools(self, herramientas):
+            self.vistas = [convert_to_openai_tool(h)["function"] for h in herramientas]
+
+    llm = Espia()
+    asistente_con(llm)
+    nada = {"properties": {}, "type": "object"}
+    nombre = {"properties": {"nombre": {"type": "string"}}, "required": ["nombre"], "type": "object"}
+    assert [(h["name"], h["description"], h["parameters"]) for h in llm.vistas] == [
+        ("listar_secciones", "Devuelve los nombres de las secciones del manuscrito, en su orden.", nada),
+        ("leer_seccion", "Devuelve el texto de una sección del manuscrito por su nombre exacto.", nombre),
+        ("ver_evaluacion", "Devuelve la evaluación (nivel y justificación por criterio) de una sección.", nombre),
+    ]
 
 
 def argumentos_que_no_son_json():

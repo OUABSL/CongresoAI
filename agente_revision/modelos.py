@@ -9,8 +9,14 @@ from pydantic import BaseModel, ConfigDict, Field
 # Los cuatro niveles de evaluación de la app (server/src/services/preEvaluation.py).
 Nivel = Literal["YES", "Can be improved", "Must be improved", "Not applicable"]
 
+# Sin esto, un error de validación repite la entrada (el comentario del revisor o la respuesta del
+# modelo, que puede citar el manuscrito) y acabaría en los logs y en las trazas.
+_SIN_ENTRADA_EN_ERRORES = ConfigDict(hide_input_in_errors=True)
+
 
 class Criterio(BaseModel):
+    model_config = _SIN_ENTRADA_EN_ERRORES
+
     nivel: Nivel
     justificacion: str = Field(description="Una o dos frases con un ejemplo concreto del texto")
 
@@ -18,6 +24,8 @@ class Criterio(BaseModel):
 class EvaluacionSeccion(BaseModel):
     """Evaluación de una sección con los cinco criterios de la app. Es también el esquema de la
     salida estructurada del LLM: el modelo no devuelve Markdown libre, devuelve este objeto."""
+
+    model_config = _SIN_ENTRADA_EN_ERRORES
 
     seccion: str
     motivation: Criterio
@@ -36,8 +44,7 @@ class EvaluacionSeccion(BaseModel):
 class DecisionHumana(BaseModel):
     """Respuesta de la persona al reanudar el grafo. LangGraph la valida antes de aceptarla."""
 
-    # Sin esto, el error de validación repite la entrada y el comentario del revisor acabaría en los logs.
-    model_config = ConfigDict(hide_input_in_errors=True)
+    model_config = _SIN_ENTRADA_EN_ERRORES
 
     aprobado: bool
     comentario: str = ""

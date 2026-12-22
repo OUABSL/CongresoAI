@@ -1,18 +1,30 @@
 """Pre-revisión como grafo: una rama por sección, ruta condicional y revisión humana."""
 from __future__ import annotations
 
+import logging
 from typing import Literal
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Overwrite, Send, interrupt
+from opentelemetry import metrics, trace
 
 from .evaluadores import Evaluador
 from .modelos import Criterio, DecisionHumana, EstadoRevision, EvaluacionSeccion, TareaSeccion
 from .resumidores import ErrorResumen, Resumidor, ResumidorSimple
 
 SIN_RESUMEN = "(resumen no disponible)"
+
+logger = logging.getLogger(__name__)
+
+# Si nadie configura OpenTelemetry, contar y anotar spans no hace nada. Las etiquetas no llevan texto
+# del autor: sería confidencial y crearía series sin límite.
+_medidor = metrics.get_meter(__package__)
+_revisiones = _medidor.create_counter("tfg.revisiones", unit="{revision}",
+                                      description="Pre-revisiones terminadas, por resultado")
+_resumenes_fallidos = _medidor.create_counter("tfg.resumenes.fallidos", unit="{resumen}",
+                                              description="Secciones que salen sin resumen")
 
 
 def _checkpointer_en_memoria() -> InMemorySaver:
@@ -51,11 +63,16 @@ def construir_grafo(evaluador: Evaluador, resumidor: Resumidor | None = None, ch
             resumen = resumidor.resumir(tarea["titulo"], tarea["seccion"], tarea["texto"])
         except ErrorResumen:
             resumen = SIN_RESUMEN  # el informe sale igual
+            trace.get_current_span().set_status(trace.StatusCode.ERROR, "resumen no disponible")
+            _resumenes_fallidos.add(1)
         return {"resumenes": {tarea["seccion"]: resumen}}
 
     def consolidar(estado: EstadoRevision) -> dict:
         por_nombre = {e.seccion: e for e in estado["evaluaciones"]}
-        return {"secciones_a_revisar": [n for n in estado["secciones"] if por_nombre[n].necesita_revision()]}
+        a_revisar = [n for n in estado["secciones"] if por_nombre[n].necesita_revision()]
+        trace.get_current_span().set_attributes(
+            {"tfg.secciones.total": len(estado["secciones"]), "tfg.secciones.a_revisar": len(a_revisar)})
+        return {"secciones_a_revisar": a_revisar}
 
     def ruta(estado: EstadoRevision) -> Literal["revision_humana", "informe"]:
         return "revision_humana" if estado["secciones_a_revisar"] else "informe"
@@ -82,9 +99,12 @@ def construir_grafo(evaluador: Evaluador, resumidor: Resumidor | None = None, ch
             lineas += [f"- **{c}**: {v.nivel}. {_en_una_linea(v.justificacion)}"
                        for c, v in por_nombre[nombre].criterios().items()]
             lineas.append("")
+        resultado = "sin_revision"
         if decision := estado["decision_humana"]:
             resultado = "aprobado" if decision.aprobado else "retenido"
             lineas.append(f"Revisión humana: {resultado}. {decision.comentario}".rstrip())
+        _revisiones.add(1, {"tfg.resultado": resultado})
+        logger.info("Pre-revisión terminada: %s, %d secciones", resultado, len(estado["secciones"]))
         return {"informe": "\n".join(lineas)}
 
     g = StateGraph(EstadoRevision)

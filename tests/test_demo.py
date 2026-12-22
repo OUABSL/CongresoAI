@@ -144,3 +144,38 @@ def test_un_modelo_que_no_para_de_pedir_herramientas_no_deja_la_demo_en_bucle(de
     with pytest.raises(GraphRecursionError):
         demo("--llm")
     assert len([ruta for ruta, _ in peticiones if ruta.endswith("/responses")]) == 5
+
+
+@pytest.fixture
+def telemetria(monkeypatch):
+    """Sustituye la configuración de OpenTelemetry, que solo puede hacerse una vez por proceso."""
+    llamadas = []
+
+    class Falsa:
+        def cerrar(self):
+            llamadas.append("cerrar")
+
+    def configurar(destino):
+        llamadas.append(destino)
+        return Falsa()
+
+    monkeypatch.setattr("agente_revision.observabilidad.configurar_observabilidad", configurar)
+    return llamadas
+
+
+@pytest.mark.parametrize("opciones, llamadas", [
+    ([], []),
+    (["--otel"], ["otlp", "cerrar"]),
+    (["--otel", "consola"], ["consola", "cerrar"]),
+    (["--tfg", "--otel"], ["otlp", "cerrar"]),
+])
+def test_otel_configura_una_vez_y_cierra(demo, telemetria, opciones, llamadas):
+    assert "Revisión humana: aprobado" in demo(*opciones)
+    assert telemetria == llamadas
+
+
+def test_otel_cierra_tambien_si_la_ejecucion_falla(demo, telemetria, monkeypatch):
+    openai_simulado(monkeypatch, lambda cuerpo: pedir("listar_secciones", "{}", len(cuerpo["input"])))
+    with pytest.raises(GraphRecursionError):
+        demo("--llm", "--otel")
+    assert telemetria == ["otlp", "cerrar"]

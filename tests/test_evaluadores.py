@@ -132,3 +132,15 @@ def test_una_entrada_hostil_no_dispara_el_tiempo(hostil):
 def test_las_llaves_de_latex_llegan_intactas():
     titulo, seccion, texto = r"The {\it best} {LLM}", "{Intro}", r"\frac{a}{b} {{x}}"
     assert mensajes_enviados(titulo, seccion, texto)[1] == mensaje_de_usuario(titulo, seccion, texto)
+
+
+@pytest.mark.parametrize("modelo, respuesta", [
+    (EvaluacionSeccion, '{"seccion": "FRASE-DEL-MANUSCRITO"}'),
+    (EvaluacionSeccion, '{"seccion": "s", "clarity": {"nivel": "FRASE-DEL-MANUSCRITO", "justificacion": "-"}}'),
+    (EvaluacionSeccion, '{"seccion": "FRASE-DEL-MANUSCRITO'),
+    (Criterio, '{"nivel": "FRASE-DEL-MANUSCRITO", "justificacion": "-"}'),
+], ids=["faltan-criterios", "nivel-inventado", "json-cortado", "criterio"])
+def test_el_error_de_validacion_no_repite_lo_que_devolvio_el_modelo(modelo, respuesta):
+    with pytest.raises(ValidationError) as error:
+        modelo.model_validate_json(respuesta)
+    assert "FRASE-DEL" not in str(error.value)

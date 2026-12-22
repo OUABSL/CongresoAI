@@ -4,6 +4,9 @@
     python demo.py --tfg    sin coste: el resumen lo hace el GptHandler de la app con un modelo simulado
     python demo.py --llm    modelo real de OpenAI para todo (necesita OPENAI_API_KEY)
 
+Con --otel se envían trazas, métricas y logs por OTLP a localhost:4318 (o a
+OTEL_EXPORTER_OTLP_ENDPOINT); con --otel consola salen por pantalla. Se combina con las otras opciones.
+
 Después del informe hay una pregunta de ejemplo al asistente. Sin --llm, el asistente es un modelo
 simulado que sigue un guion.
 """
@@ -22,6 +25,7 @@ from agente_revision.asistente import construir_asistente
 from agente_revision.ejemplos import MANUSCRITO_CON_PROBLEMAS
 from agente_revision.evaluadores import EvaluadorLLM, EvaluadorReglas
 from agente_revision.grafo_revision import construir_grafo
+from agente_revision.observabilidad import configurar_observabilidad
 from agente_revision.resumidores import ResumidorTFG
 
 MODELO = "gpt-6-luna"
@@ -64,6 +68,8 @@ def main() -> None:
     modo = parser.add_mutually_exclusive_group()
     modo.add_argument("--tfg", action="store_true", help="resumen con el GptHandler de la app, modelo simulado")
     modo.add_argument("--llm", action="store_true", help="modelo real de OpenAI (tiene coste)")
+    parser.add_argument("--otel", nargs="?", const="otlp", choices=["otlp", "consola"],
+                        help="telemetría por OTLP o por pantalla")
     args = parser.parse_args()
 
     if args.llm:
@@ -78,17 +84,22 @@ def main() -> None:
         llm = asistente_simulado()
         evaluador, resumidor = EvaluadorReglas(), resumidor_simulado() if args.tfg else None
 
-    grafo = construir_grafo(evaluador, resumidor)
-    config = {"configurable": {"thread_id": "manuscrito-1"}}  # un hilo por manuscrito
+    obs = configurar_observabilidad(args.otel) if args.otel else None  # antes de construir el grafo
+    try:
+        grafo = construir_grafo(evaluador, resumidor)
+        config = {"configurable": {"thread_id": "manuscrito-1"}}  # un hilo por manuscrito
 
-    salida = grafo.invoke(MANUSCRITO_CON_PROBLEMAS, config)
-    if "__interrupt__" in salida:  # un modelo real puede no encontrar nada que revisar
-        print("PAUSA para revisión humana:", salida["__interrupt__"][0].value)
-        decision = {"aprobado": True, "comentario": "Pedir más detalle en Methodology."}
-        print("Se reanuda con:", decision, end="\n\n")
-        salida = grafo.invoke(Command(resume=decision), config)
-    print(salida["informe"])
-    preguntar(llm, salida["evaluaciones"])
+        salida = grafo.invoke(MANUSCRITO_CON_PROBLEMAS, config)
+        if "__interrupt__" in salida:  # un modelo real puede no encontrar nada que revisar
+            print("PAUSA para revisión humana:", salida["__interrupt__"][0].value)
+            decision = {"aprobado": True, "comentario": "Pedir más detalle en Methodology."}
+            print("Se reanuda con:", decision, end="\n\n")
+            salida = grafo.invoke(Command(resume=decision), config)
+        print(salida["informe"])
+        preguntar(llm, salida["evaluaciones"])
+    finally:
+        if obs:
+            obs.cerrar()  # también si algo ha fallado: es cuando más falta hace la traza
 
 
 if __name__ == "__main__":
