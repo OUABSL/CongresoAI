@@ -4,6 +4,14 @@ from src.services import gptHandler
 from tests.falsos import Tokenizador, siempre
 
 
+@pytest.fixture(autouse=True)
+def sin_red(monkeypatch):
+    """Si un doble no intercepta una petición, que falle en vez de salir a la red."""
+    def cortar(host, *args, **kwargs):
+        raise OSError(f"Un test ha intentado conectar con {host}")
+    monkeypatch.setattr("socket.getaddrinfo", cortar)
+
+
 @pytest.fixture
 def crear_gpt(monkeypatch):
     """El GptHandler real de la app con un modelo falso dentro."""

@@ -11,6 +11,9 @@ class ModeloFalso(GenericFakeChatModel):
     recibido: list = []
     fallar_en: int = 0
 
+    def bind_tools(self, tools, **kwargs):
+        return self  # el guion ya decide qué herramienta se pide
+
     def _generate(self, messages, *args, **kwargs):
         self.recibido.append(messages)
         if len(self.recibido) == self.fallar_en:
@@ -25,6 +28,18 @@ def siempre(texto, **kwargs):
 def numeradas():
     """Una respuesta distinta en cada llamada."""
     return ModeloFalso(messages=(AIMessage(f"Respuesta {n}.") for n in count(1)))
+
+
+def con_guion(*mensajes):
+    return ModeloFalso(messages=iter(mensajes))
+
+
+_ids = count(1)
+
+
+def pide(herramienta, **args):
+    """Un mensaje del modelo que pide una herramienta, con un id distinto cada vez, como en la API."""
+    return AIMessage("", tool_calls=[{"name": herramienta, "args": args, "id": f"llamada-{next(_ids)}"}])
 
 
 class Tokenizador:

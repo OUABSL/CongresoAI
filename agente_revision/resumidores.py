@@ -54,8 +54,12 @@ class ResumidorTFG:
 
     @classmethod
     def con_openai(cls, api_key: str, modelo: str, temperatura: float = 0.2) -> ResumidorTFG:
-        return cls(importar_gpt_handler().GptHandler(
-            openai_api_key=api_key, system_prompt_base=PROMPT_RESUMEN, temperature=temperatura, model=modelo))
+        gpt = importar_gpt_handler().GptHandler(
+            openai_api_key=api_key, system_prompt_base=PROMPT_RESUMEN, temperature=temperatura, model=modelo)
+        # Que OpenAI no guarde las peticiones: llevan el texto del manuscrito. Se añade aquí para no
+        # tocar el GptHandler.
+        gpt.llm = gpt.llm.bind(store=False)
+        return cls(gpt)
 
     def resumir(self, titulo: str, seccion: str, texto: str) -> str:
         resumen = self.gpt.gpt_request(PROMPT_RESUMEN.format(section_name=seccion, article_title=titulo), texto)
