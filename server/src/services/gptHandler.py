@@ -1,42 +1,57 @@
 import re
 from langchain_openai import ChatOpenAI
-from langchain.prompts import (
-    ChatPromptTemplate,
-    SystemMessagePromptTemplate,
-    HumanMessagePromptTemplate,
-)
-from langchain.schema import AIMessage, HumanMessage, SystemMessage
-from langchain.chains import LLMChain
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.output_parsers import StrOutputParser
 
 from tiktoken import get_encoding  # Para manejar conteo de tokens directamente
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-
-from pydantic import BaseModel
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 import logging
 
 # Configuración del logging para el módulo de generación de evaluaciones
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-# Diccionario con las propiedades de los modelos
+# gpt_request no lanza excepciones: si algo falla, devuelve uno de estos textos
+PROMPT_INVALIDO = "Por favor, proporciona un prompt válido."
+PROMPT_SISTEMA_INVALIDO = "Por favor, proporciona un prompt de sistema válido."
+ERROR_SOLICITUD = "Ocurrió un error al procesar tu solicitud."
+ERROR_FRAGMENTO = "Error al procesar el fragmento."
+MENSAJES_DE_ERROR = frozenset({PROMPT_INVALIDO, PROMPT_SISTEMA_INVALIDO, ERROR_SOLICITUD, ERROR_FRAGMENTO})
+
+# Tokens que la API añade a los dos mensajes por su formato
+TOKENS_DE_FORMATO = 16
+
+# Con menos sitio que este para cada fragmento, trocear serían cientos de llamadas de pago
+MIN_TOKENS_POR_FRAGMENTO = 500
+
+# Diccionario con las propiedades de los modelos.
+# context_window: tokens de entrada y respuesta juntos; max_tokens: los de la respuesta
 MODEL_PROPERTIES = {
     "gpt-3.5-turbo": {
-        "max_tokens": 4096
+        "max_tokens": 4096,
+        "context_window": 16385
     },
     "gpt-4o": {
-        "max_tokens": 4096
+        "max_tokens": 4096,
+        "context_window": 128000
     },
     "gpt-4o-mini": {
-        "max_tokens": 16384
+        "max_tokens": 16384,
+        "context_window": 128000
     },
     "gpt-4-turbo": {
-        "max_tokens": 4096
-    },
-    "gpt-4-turbo": {
-        "max_tokens": 4096
+        "max_tokens": 4096,
+        "context_window": 128000
     },
     "gpt-4" : {
-        "max_tokens": 8192
+        "max_tokens": 4096,
+        "context_window": 8192
+    },
+    # 922.000 es su máximo de entrada. Solo admite temperature con el razonamiento apagado
+    "gpt-6-luna": {
+        "max_tokens": 16384,
+        "context_window": 922000,
+        "reasoning_effort": "none"
     }
 }
 
@@ -48,18 +63,19 @@ class GptHandler:
 
 
         logging.info(f"Generación: {self.model} - {self.temperature}")
-        # Ajustar max_tokens según el modelo
-        if model in MODEL_PROPERTIES:
-            self.max_tokens = MODEL_PROPERTIES[model]["max_tokens"]
-        else:
-            self.max_tokens = 4096
-        
+        # Ajustar los límites según el modelo; uno desconocido usa los de gpt-3.5-turbo
+        propiedades = MODEL_PROPERTIES.get(model, MODEL_PROPERTIES["gpt-3.5-turbo"])
+        self.max_tokens = propiedades["max_tokens"]
+        self.context_window = propiedades["context_window"]
+        opciones = {k: v for k, v in propiedades.items() if k == "reasoning_effort"}
+
         # Inicializa el modelo de OpenAI
         self.llm = ChatOpenAI(
             openai_api_key=openai_api_key,
             model=self.model,
             temperature=self.temperature,
             max_tokens=self.max_tokens,
+            **opciones,
         )
 
         # Inicializa el tokenizador
@@ -71,7 +87,8 @@ class GptHandler:
         """
         Calcula el número de tokens en el contenido utilizando el tokenizador.
         """
-        return len(self.tokenizer.encode(content))
+        # disallowed_special=(): un «<|endoftext|>» escrito por el autor es texto, no un error
+        return len(self.tokenizer.encode(content, disallowed_special=()))
 
 
     def _chunk_content_smart_with_langchain(self, content, max_tokens):
@@ -80,72 +97,44 @@ class GptHandler:
         manejando específicamente las fórmulas matemáticas.
         """
         # Detectar secciones con fórmulas matemáticas
-        math_pattern = r'[A-Za-z0-9_]+[\^_{}⟶⇝·∈]+'  # Patrón para identificar fórmulas
-        math_sections = re.findall(math_pattern, content)
-        
-        if math_sections:
+        math_pattern = r'[A-Za-z0-9_][\^_{}⟶⇝·∈]'  # Patrón para identificar fórmulas
+        # Sin «+»: con él, una tirada larga sin espacios tarda un tiempo cuadrático
+        if re.search(math_pattern, content):
             logging.info("Se detectaron fórmulas matemáticas. Procesando con cuidado...")
 
-        # Proseguir con el chunking inteligente
-        avg_token_length = 4
-        chunk_size_characters = max_tokens * avg_token_length
-
+        # Proseguir con el chunking inteligente. chunk_size va en tokens, como length_function,
+        # y el separador "" corta también un texto sin puntos ni espacios
         text_splitter = RecursiveCharacterTextSplitter(
-            separators=["\n\n", "\n", ". ", " "],
-            chunk_size=chunk_size_characters,
-            chunk_overlap=avg_token_length * 50,
-            length_function=lambda text: self._count_tokens(text),
+            separators=["\n\n", "\n", ". ", " ", ""],
+            chunk_size=max_tokens,
+            chunk_overlap=min(200, max_tokens // 10),
+            length_function=self._count_tokens,
         )
 
-        chunks = text_splitter.split_text(content)
-        refined_chunks = []
+        return text_splitter.split_text(content)
 
-        for chunk in chunks:
-            if self._count_tokens(chunk) > max_tokens:
-                refined_chunks.extend(self._split_large_chunk(chunk, max_tokens))
-            else:
-                refined_chunks.append(chunk)
-
-        return refined_chunks
-
-    def _split_large_chunk(self, content, max_tokens):
-        """
-        Divide un fragmento largo en frases más pequeñas.
-        """
-        import re
-        sentences = re.split(r'(?<=[.!?]) +', content)  # Divide por frases completas
-        chunks = []
-        current_chunk = []
-
-        for sentence in sentences:
-            current_chunk.append(sentence)
-            if self._count_tokens(" ".join(current_chunk)) > max_tokens:
-                chunks.append(" ".join(current_chunk[:-1]))
-                current_chunk = [sentence]
-
-        # Agregar el último fragmento si queda algo
-        if current_chunk:
-            chunks.append(" ".join(current_chunk))
-
-        return chunks
-
-    def gpt_request(self, system_prompt, user_prompt, max_context_length=16385):
-        max_safe_tokens = max_context_length - self.max_tokens
-
+    def gpt_request(self, system_prompt, user_prompt, max_context_length=None):
         try:
             # Validar entradas
             if not isinstance(user_prompt, str) or not user_prompt.strip():
                 logging.error("El prompt del usuario no es válido.")
-                return "Por favor, proporciona un prompt válido."
+                return PROMPT_INVALIDO
 
             if not isinstance(system_prompt, str) or not system_prompt.strip():
                 logging.error("El prompt del sistema no es válido.")
-                return "Por favor, proporciona un prompt de sistema válido."
+                return PROMPT_SISTEMA_INVALIDO
 
+            # En la ventana tienen que caber también la respuesta y el prompt de sistema
+            max_safe_tokens = ((max_context_length or self.context_window) - self.max_tokens
+                               - self._count_tokens(system_prompt) - TOKENS_DE_FORMATO)
             logging.info(f"Tokens calculados: {self._count_tokens(user_prompt)}, Límite seguro: {max_safe_tokens}")
 
             # Si el contenido excede el límite, dividirlo
             if self._count_tokens(user_prompt) > max_safe_tokens:
+                if max_safe_tokens < MIN_TOKENS_POR_FRAGMENTO:  # también si es cero o negativo
+                    logging.error("El prompt del sistema no deja sitio para trocear el contenido.")
+                    return ERROR_SOLICITUD
+
                 logging.info("Fragmentación necesaria. Dividiendo contenido...")
                 chunks = self._chunk_content_smart_with_langchain(user_prompt, max_safe_tokens)
 
@@ -154,6 +143,8 @@ class GptHandler:
                 for i, chunk in enumerate(chunks):
                     logging.info(f"Procesando fragmento {i + 1}/{len(chunks)}")
                     response = self._process_single_request(system_prompt, chunk)
+                    if response in MENSAJES_DE_ERROR:
+                        return response  # que el error no acabe dentro del resumen
                     results.append(response)
 
                 # Generar un resumen final
@@ -168,7 +159,7 @@ class GptHandler:
 
         except Exception as e:
             logging.error(f"Error al realizar la solicitud a GPT-4: {e}")
-            return "Ocurrió un error al procesar tu solicitud."
+            return ERROR_SOLICITUD
 
     def _process_single_request(self, system_prompt, content):
         """
@@ -178,28 +169,17 @@ class GptHandler:
             # Asegurarse de que el contenido es una cadena de texto
             content = str(content)
 
-            # Crear plantillas de mensaje, asegurándose de que los valores sean válidos
+            # Sin contenido en alguno de los dos no hay petición
             if not system_prompt.strip() or not content.strip():
                 logging.error("El prompt del sistema o del usuario está vacío.")
-                return "Por favor, proporciona un prompt válido."
+                return PROMPT_INVALIDO
 
-            system_message_template = SystemMessagePromptTemplate.from_template(system_prompt)
-            #user_message_template = HumanMessagePromptTemplate.from_template(content)
-
-            # Crear el ChatPromptTemplate usando las plantillas
-            #chat_prompt = ChatPromptTemplate.from_messages([system_message_template, user_message_template])
-            chat_prompt = ChatPromptTemplate.from_messages([
-                system_message_template,
-                HumanMessage(content)
-            ])
-
-            logging.info(f"El contenido del chatPrompt: \n\n {chat_prompt}\n\n-----------------------------------------------------")
-
-            # Crear y ejecutar la cadena utilizando LLMChain
-            chain = LLMChain(prompt=chat_prompt, llm=self.llm)
-            response = chain.run({})
-            return response
+            # Mensajes y no plantillas: el prompt ya viene montado y puede llevar llaves (LaTeX, JSON).
+            # No se registran: llevan el texto del manuscrito
+            mensajes = [SystemMessage(content=system_prompt), HumanMessage(content=content)]
+            chain = self.llm | StrOutputParser()
+            return chain.invoke(mensajes)
 
         except Exception as e:
             logging.error(f"Error en la solicitud individual a GPT: {e}")
-            return "Error al procesar el fragmento."
+            return ERROR_FRAGMENTO

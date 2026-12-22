@@ -1,0 +1,42 @@
+"""Dobles compartidos por los tests: ninguno llama a una API ni sale a la red."""
+from itertools import count, cycle
+
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+
+
+class ModeloFalso(GenericFakeChatModel):
+    """Respuestas fijas. Guarda lo que recibe y puede fallar en la llamada número `fallar_en`."""
+
+    recibido: list = []
+    fallar_en: int = 0
+
+    def _generate(self, messages, *args, **kwargs):
+        self.recibido.append(messages)
+        if len(self.recibido) == self.fallar_en:
+            raise RuntimeError("429 simulado")
+        return super()._generate(messages, *args, **kwargs)
+
+
+def siempre(texto, **kwargs):
+    return ModeloFalso(messages=cycle([AIMessage(texto)]), **kwargs)
+
+
+def numeradas():
+    """Una respuesta distinta en cada llamada."""
+    return ModeloFalso(messages=(AIMessage(f"Respuesta {n}.") for n in count(1)))
+
+
+class Tokenizador:
+    """Sustituye al de tiktoken, que descarga su tabla la primera vez que se usa.
+
+    Un token por carácter: así también cuenta un texto sin espacios.
+    Como el real, rechaza los tokens especiales salvo que se pida contarlos como texto.
+    """
+
+    ESPECIALES = ("<|endoftext|>", "<|fim_prefix|>", "<|fim_middle|>", "<|fim_suffix|>", "<|endofprompt|>")
+
+    def encode(self, texto, *, disallowed_special="all"):
+        if disallowed_special == "all" and any(especial in texto for especial in self.ESPECIALES):
+            raise ValueError("el texto contiene un token especial")
+        return list(texto)
