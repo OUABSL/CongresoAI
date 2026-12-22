@@ -1,9 +1,10 @@
-"""Tipos del dominio."""
+"""Tipos del dominio y estado del grafo."""
 from __future__ import annotations
 
-from typing import Literal
+import operator
+from typing import Annotated, Literal, TypedDict
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # Los cuatro niveles de evaluación de la app (server/src/services/preEvaluation.py).
 Nivel = Literal["YES", "Can be improved", "Must be improved", "Not applicable"]
@@ -30,3 +31,33 @@ class EvaluacionSeccion(BaseModel):
 
     def necesita_revision(self) -> bool:
         return any(c.nivel == "Must be improved" for c in self.criterios().values())
+
+
+class DecisionHumana(BaseModel):
+    """Respuesta de la persona al reanudar el grafo. LangGraph la valida antes de aceptarla."""
+
+    # Sin esto, el error de validación repite la entrada y el comentario del revisor acabaría en los logs.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    aprobado: bool
+    comentario: str = ""
+
+
+class EstadoRevision(TypedDict, total=False):
+    """Estado compartido del grafo. Cada nodo devuelve solo las claves que cambia."""
+
+    titulo: str
+    secciones: dict[str, str]  # nombre de la sección -> texto
+    # Con reducer, las ramas paralelas añaden su evaluación en vez de pisarse.
+    evaluaciones: Annotated[list[EvaluacionSeccion], operator.add]
+    secciones_a_revisar: list[str]
+    decision_humana: DecisionHumana | None
+    informe: str
+
+
+class TareaSeccion(TypedDict):
+    """Lo que recibe cada rama paralela."""
+
+    titulo: str
+    seccion: str
+    texto: str
