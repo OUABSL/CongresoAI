@@ -35,6 +35,18 @@ Organising a scientific congress means hundreds of manuscripts, a limited pool o
 | **Three portals** | Author portal, reviewer portal and admin portal (React), bilingual (EN/ES) with i18n. |
 | **Security** | JWT authentication, salted PBKDF2-SHA256 password hashing (Werkzeug), ORCID-bound registration tokens for reviewers. |
 
+## 2026 extension: LangGraph agent with observability
+
+In December 2026 I rebuilt the first review of a manuscript as a **LangGraph** agent, on the separate branch [`feat/agente-langgraph`](https://github.com/OUABSL/CongresoAI/tree/feat/agente-langgraph/agente_revision):
+
+- **Parallel graph:** every section is evaluated and summarised at the same time, with structured outputs validated by Pydantic.
+- **Human in the loop:** if a section is rated `Must be improved`, the graph pauses, keeps its state and resumes with the person's decision.
+- **Partial retry:** if one evaluation fails, the run can continue without repeating the finished ones.
+- **Reviewer assistant:** a second graph answers questions about the manuscript through three read-only tools.
+- **Observability:** traces, metrics and logs with **OpenTelemetry** (OTLP). Prompts and responses are not captured by default.
+
+It is a later extension to practise LangGraph: it is not part of the thesis as submitted and the app does not use it. So far it has only been tested with simulated models. Diagram, design decisions, limits and a demo that needs no API key: **[agent README](https://github.com/OUABSL/CongresoAI/blob/feat/agente-langgraph/agente_revision/README.md)**.
+
 ## Architecture
 
 ```mermaid
