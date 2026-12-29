@@ -19,15 +19,15 @@ fixes (braces in prompts, chunking, current models). Code comments, report and d
 
 ```mermaid
 flowchart TD
-    s([start]) --> preparar
-    preparar -. "Send, one per section" .-> evaluar_seccion
-    preparar -. "Send, one per section" .-> resumir_seccion
-    evaluar_seccion --> consolidar
-    resumir_seccion --> consolidar
-    consolidar -. "some section Must be improved" .-> revision_humana
-    consolidar -. "otherwise" .-> informe
-    revision_humana -- "Command(resume=...)" --> informe
-    informe --> e([End])
+    s([Start]) --> prepare[Prepare sections]
+    prepare -. "Send, one per section" .-> evaluate[Evaluate section]
+    prepare -. "Send, one per section" .-> summarise[Summarise section]
+    evaluate --> consolidate[Consolidate]
+    summarise --> consolidate
+    consolidate -. "some section Must be improved" .-> human[Human review]
+    consolidate -. "otherwise" .-> report[Write report]
+    human -- "Command(resume=...)" --> report
+    report --> e([End])
 ```
 
 ## Why LangGraph and not a loop
